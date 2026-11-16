@@ -287,8 +287,8 @@ def main() -> int:
                     requested_at = restart_times.pop(0)
                     injection = {"type": "requested_restart", "elapsed": time.monotonic() - started,
                                  "scheduled_elapsed": requested_at,
-                                 "state_before": getattr(source, "connection_state", "streaming"),
-                                 "segment_id_before": int(getattr(source, "segment_id", 0))}
+                                 "state_before": source.connection_state,
+                                 "segment_id_before": int(source.segment_id)}
                     source.request_reconnect("validation_requested_restart")
                     injection["completed_elapsed"] = time.monotonic() - started
                     events.append(injection)
@@ -296,8 +296,8 @@ def main() -> int:
                     scheduled = stop_stream_times.pop(0)
                     injection = {"type": "device_stream_stop", "elapsed": time.monotonic() - started,
                                  "scheduled_elapsed": scheduled,
-                                 "state_before": getattr(source, "connection_state", "streaming"),
-                                 "segment_id_before": int(getattr(source, "segment_id", 0))}
+                                 "state_before": source.connection_state,
+                                 "segment_id_before": int(source.segment_id)}
                     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                     try:
                         with opener.open(f"http://{source.ip_address}/stream/stop", timeout=2) as response:
@@ -310,7 +310,7 @@ def main() -> int:
                     print(json.dumps(injection), flush=True)
                 chunk = source.read(timeout=min(0.25, max(0.0, args.duration - (time.monotonic() - started))))
                 now = time.monotonic()
-                segment = int(getattr(chunk, "segment_id", 0))
+                segment = int(chunk.segment_id)
                 if current_segment != segment:
                     events.append({"type": "segment", "segment_id": segment,
                                    "elapsed": now - started})
@@ -331,13 +331,13 @@ def main() -> int:
                 if now - started >= next_report:
                     status = {"elapsed": round(now - started, 2), "samples": sample_count,
                               "segment_id": segment,
-                              "state": getattr(source, "connection_state", "streaming"),
+                              "state": source.connection_state,
                               "silence_seconds": round(now - (last_received or started), 3)}
                     print(json.dumps(status), flush=True)
                     events.append({"type": "progress", **status})
                     next_report = now - started + 5
             acquisition_elapsed = time.monotonic() - started
-            final_connection_state = getattr(source, "connection_state", "streaming")
+            final_connection_state = source.connection_state
     except KeyboardInterrupt:
         capture_error = "KeyboardInterrupt"
     except Exception as exc:
@@ -346,8 +346,8 @@ def main() -> int:
     finally:
         if not acquisition_elapsed:
             acquisition_elapsed = time.monotonic() - started
-    source_stats = getattr(source, "recovery_stats", {})
-    source_events = getattr(source, "recovery_events", [])
+    source_stats = source.recovery_stats
+    source_events = source.recovery_events
     samples = np.concatenate(data_parts, axis=1) if data_parts else np.empty((len(source.channel_names), 0))
     timestamps = np.concatenate(time_parts) if time_parts else np.empty(0)
     segments = np.concatenate(segment_parts) if segment_parts else np.empty(0, dtype=np.int64)

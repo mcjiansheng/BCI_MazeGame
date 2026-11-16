@@ -526,3 +526,19 @@ def test_numpy_integer_schedule_and_boolean_rejection():
             collection.make_schedule(trials, blocks, 42)
     with pytest.raises(ValueError):
         collection.make_schedule(np.uint64(2**53 + 1), 2, 42)
+
+
+def test_unexpected_value_error_ends_the_session_as_a_capture_error(collection_harness, monkeypatch):
+    h = collection_harness
+    h.display.interrupt_second_trial = False
+    cursor = h.recorder.cursor
+    calls = []
+    def broken_cursor():
+        calls.append(1)
+        if len(calls) == 8:
+            raise ValueError("unexpected defect")
+        return cursor()
+    monkeypatch.setattr(h.recorder, "cursor", broken_cursor)
+    result = h.run()
+    assert result.error == "ValueError: unexpected defect"
+    assert result.summary["status"] == "error"

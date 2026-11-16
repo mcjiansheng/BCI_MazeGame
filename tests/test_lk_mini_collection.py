@@ -28,6 +28,8 @@ def test_collection_saves_completed_trials_before_reraising_stream_error(
     class FakeSource:
         sample_rate = 10
         channel_names = ("C3", "C4")
+        recovery_stats = {}
+        recovery_events = []
 
     class FakeDisplay:
         aborted = False
@@ -53,6 +55,8 @@ def test_collection_saves_completed_trials_before_reraising_stream_error(
     class FailingRecorder:
         error = None
         recovering = False
+        fresh = True
+        last_sample_age = 0.0
         segment_id = 0
 
         def __init__(self, source):

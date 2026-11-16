@@ -49,9 +49,6 @@ class EpochBandpass(BaseEstimator, TransformerMixin):
 
     def fit(self, x: np.ndarray, y: np.ndarray | None = None):
         _validate_epochs(x)
-        return self._fit_filter()
-
-    def _fit_filter(self):
         if not 0 < self.low_freq < self.high_freq < self.sample_rate / 2:
             raise ValueError("Invalid band-pass frequencies")
         self.sos_ = butter(
@@ -68,11 +65,6 @@ class EpochBandpass(BaseEstimator, TransformerMixin):
             raise RuntimeError("EpochBandpass is not fitted")
         return sosfiltfilt(self.sos_, _validate_epochs(x), axis=-1)
 
-    def fit_transform(self, x: np.ndarray, y: np.ndarray | None = None) -> np.ndarray:
-        epochs = _validate_epochs(x)
-        self._fit_filter()
-        return sosfiltfilt(self.sos_, epochs, axis=-1)
-
 
 class BinaryCSP(BaseEstimator, TransformerMixin):
     """Regularized binary Common Spatial Pattern transformer."""
@@ -88,7 +80,7 @@ class BinaryCSP(BaseEstimator, TransformerMixin):
         return covariance / max(trace, 1e-12)
 
     def fit(self, x: np.ndarray, y: np.ndarray):
-        epochs = self._input_epochs(x)
+        epochs = _validate_epochs(x)
         labels = np.asarray(y)
         classes = np.unique(labels)
         if classes.size != 2:
@@ -118,7 +110,7 @@ class BinaryCSP(BaseEstimator, TransformerMixin):
         return self
 
     def transform(self, x: np.ndarray) -> np.ndarray:
-        epochs = self._input_epochs(x)
+        epochs = _validate_epochs(x)
         if not hasattr(self, "filters_"):
             raise RuntimeError("BinaryCSP is not fitted")
         projected = np.einsum("kc,nct->nkt", self.filters_, epochs)
@@ -126,36 +118,19 @@ class BinaryCSP(BaseEstimator, TransformerMixin):
         normalized = variances / np.maximum(variances.sum(axis=1, keepdims=True), 1e-12)
         return np.log(np.maximum(normalized, 1e-12))
 
-    @staticmethod
-    def _input_epochs(x: np.ndarray) -> np.ndarray:
-        return _validate_epochs(x)
+
+# Models saved between 2026-11-05 and 2026-11-15 pickle their CSP stage under this name.
+_FilteredCSP = BinaryCSP
 
 
-class _FilteredCSP(BinaryCSP):
-    """CSP stage used after the pipeline's band-pass input check."""
-
-    @staticmethod
-    def _input_epochs(x: np.ndarray) -> np.ndarray:
-        return x
-
-
-def _epoch_array(x: np.ndarray) -> np.ndarray:
+def _validate_epochs(x: np.ndarray) -> np.ndarray:
     epochs = np.asarray(x, dtype=np.float64)
     if epochs.ndim != 3:
         raise ValueError("epochs must be trials x channels x samples")
     if epochs.shape[0] == 0 or epochs.shape[1] < 2 or epochs.shape[2] < 32:
         raise ValueError(f"Invalid epoch shape: {epochs.shape}")
-    return epochs
-
-
-def _check_finite(epochs: np.ndarray) -> None:
     if not np.isfinite(epochs).all():
         raise ValueError("EEG epochs contain NaN or infinity; exclude the damaged trials before training")
-
-
-def _validate_epochs(x: np.ndarray) -> np.ndarray:
-    epochs = _epoch_array(x)
-    _check_finite(epochs)
     return epochs
 
 
@@ -171,7 +146,7 @@ def build_csp_lda_pipeline(config: MIModelConfig) -> Pipeline:
                     config.filter_order,
                 ),
             ),
-            ("csp", _FilteredCSP(config.csp_components, regularization=0.1)),
+            ("csp", BinaryCSP(config.csp_components, regularization=0.1)),
             ("lda", LinearDiscriminantAnalysis(solver="lsqr", shrinkage="auto")),
         ]
     )
@@ -196,11 +171,6 @@ class MIModelBundle:
         return self.metadata.get("provenance", {})
 
     def validate_input(self, epoch: np.ndarray, sample_rate: int, channel_names: Sequence[str]) -> np.ndarray:
-        values = self._input_epochs(epoch, sample_rate, channel_names)
-        _check_finite(values)
-        return values
-
-    def _input_epochs(self, epoch: np.ndarray, sample_rate: int, channel_names: Sequence[str]) -> np.ndarray:
         values = np.asarray(epoch, dtype=np.float64)
         if values.ndim == 2:
             values = values[None, :, :]
@@ -215,18 +185,10 @@ class MIModelBundle:
             raise ValueError(
                 f"Model requires (*, {len(self.channel_names)}, {expected_samples}), got {values.shape}"
             )
-        return _epoch_array(values)
+        return _validate_epochs(values)
 
     def predict_proba(self, epoch: np.ndarray, sample_rate: int, channel_names: Sequence[str]) -> np.ndarray:
-        values = self._input_epochs(epoch, sample_rate, channel_names)
-        # The built-in pipeline checks raw epochs in its first transform.
-        if not (
-            type(self.pipeline) is Pipeline
-            and len(self.pipeline.steps) > 1
-            and type(self.pipeline.steps[0][1]) is EpochBandpass
-        ):
-            _check_finite(values)
-        return self.pipeline.predict_proba(values)
+        return self.pipeline.predict_proba(self.validate_input(epoch, sample_rate, channel_names))
 
 
 def _cross_validation_splits(labels: np.ndarray, groups: np.ndarray, seed: int):
@@ -278,7 +240,7 @@ def train_subject_model(
     config: MIModelConfig,
     seed: int = 42,
 ) -> tuple[MIModelBundle, dict[str, object]]:
-    values = _epoch_array(epochs)
+    values = _validate_epochs(epochs)
     targets = np.asarray(labels).astype(str)
     group_values = np.asarray(groups, dtype=np.int64)
     if len(targets) != len(values) or len(group_values) != len(values):

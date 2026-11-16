@@ -1,4 +1,6 @@
 .venv/
+.DS_Store
+*.egg-info/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -58,6 +60,7 @@ doc/CODEXAPI.txt
 doc/比赛准备/
 .chart-data-*/
 outputs/connection_*/
+outputs/acquisition_*/
 outputs/environment_restore_*/
 outputs/pretrained/
 outputs/semhaf_*/

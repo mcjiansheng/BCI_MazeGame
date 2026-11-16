@@ -19,6 +19,13 @@ from bci_maze.stopping import defer_stop
 from .source import BrainFlowSource, EEGChunk, EEGSource, EEGTransportError, _SourceAlreadyStarted, _brainflow_config
 
 
+# Grace for stop/release when the device has stopped answering; its HTTP calls
+# would otherwise hold the worker for the whole device timeout.
+UNRESPONSIVE_SHUTDOWN_SECONDS = 2.0
+# Upper bound on worker messages merged into one read.
+MAX_MESSAGES_PER_READ = 256
+
+
 def is_transport_error(error: Exception) -> bool:
     """Retry recognized transport failures; programming/configuration errors fail."""
     if isinstance(error, (EEGTransportError, TimeoutError, ConnectionError)):
@@ -51,7 +58,7 @@ def _brainflow_worker(connection, session_parameters: dict) -> None:
             if chunk.data.shape[1]:
                 connection.send((
                     "data", chunk.data, chunk.monotonic_timestamps,
-                    chunk.received_timestamps, time.monotonic(),
+                    chunk.received_timestamps, chunk.segment_id,
                 ))
     except Exception as error:
         try:
@@ -72,8 +79,11 @@ class RecoveringBrainFlowSource(EEGSource):
 
     ``start`` launches asynchronously. ``max_retries=0`` retries until stopped;
     positive values bound consecutive retries. Every loss of an established stream
-    immediately advances ``segment_id``. Consumers must discard partial windows
-    at that boundary, including when it is first reported in an empty chunk.
+    immediately advances ``segment_id``; so does a package-counter jump on a live
+    stream, which keeps the session. Consumers must discard partial windows at
+    that boundary, including when it is first reported in an empty chunk. One
+    read returns every sample the worker has delivered, so a slow consumer
+    catches up in a single call.
     """
 
     validates_timing = True
@@ -114,7 +124,11 @@ class RecoveringBrainFlowSource(EEGSource):
         self._state = "stopped"
         self.segment_id = 0
         self._events = deque(maxlen=1000)
-        self._stats = dict(attempts=0, reconnects=0, gaps=0, failures=0, forced_reconnects=0)
+        self._stats = dict(attempts=0, reconnects=0, gaps=0, failures=0, forced_reconnects=0,
+                           sequence_gaps=0)
+        self._inbox: deque[tuple] = deque()
+        self._worker_segment: int | None = None
+        self._cleanup_started = 0.0
         self._episode_attempts = 0
         self._session_ready = False
         self._session_has_data = False
@@ -186,20 +200,25 @@ class RecoveringBrainFlowSource(EEGSource):
         self._phase = "starting"
         self._session_ready = False
         self._session_has_data = False
+        self._inbox.clear()
+        self._worker_segment = None
         self._deadline = time.monotonic() + self.connect_timeout
         self._event("connecting")
 
-    def _retire_worker(self) -> None:
+    def _retire_worker(self, grace: float | None = None) -> None:
         self._phase = "cleanup"
-        self._deadline = time.monotonic() + self.shutdown_timeout
+        self._cleanup_started = time.monotonic()
+        self._deadline = self._cleanup_started + (self.shutdown_timeout if grace is None else grace)
         self._kill_sent = False
+        self._inbox.clear()
         if self._connection is not None:
             try:
                 self._connection.send("stop")
             except (BrokenPipeError, EOFError, OSError):
                 pass
 
-    def _fail_session(self, reason: str, *, retryable: bool = True, forced: bool = False) -> None:
+    def _fail_session(self, reason: str, *, retryable: bool = True, forced: bool = False,
+                      unresponsive: bool = False) -> None:
         if self._phase in ("cleanup", "backoff", "failed", "stopped"):
             return
         self._stats["forced_reconnects" if forced else "failures"] += 1
@@ -217,7 +236,7 @@ class RecoveringBrainFlowSource(EEGSource):
             self._error = RuntimeError(reason if not retryable else f"EEG recovery retries exhausted: {reason}")
         delay = min(self.max_retry_delay, self.retry_delay * 2 ** min(max(self._episode_attempts - 1, 0), 20))
         self._retry_at = time.monotonic() + delay
-        self._retire_worker()
+        self._retire_worker(min(self.shutdown_timeout, UNRESPONSIVE_SHUTDOWN_SECONDS) if unresponsive else None)
 
     def request_reconnect(self, reason: str = "requested session restart") -> None:
         """Rebuild this source's session; record separately from transport failures."""
@@ -253,6 +272,8 @@ class RecoveringBrainFlowSource(EEGSource):
         process.close()
         connection.close()
         self._process = self._connection = None
+        self._event("worker_exited", f"cleanup took {time.monotonic() - self._cleanup_started:.3f} s"
+                    + ("; terminated" if self._kill_sent else ""))
         if self._cancelled.is_set():
             self._phase = self._state = "stopped"
         elif self._error is not None:
@@ -268,44 +289,37 @@ class RecoveringBrainFlowSource(EEGSource):
         elif self._phase == "backoff" and now >= self._retry_at:
             self._spawn_worker()
         elif self._phase in ("starting", "streaming"):
+            closed = None
             try:
-                message = self._connection.recv() if self._connection.poll() else None
+                while len(self._inbox) < MAX_MESSAGES_PER_READ and self._connection.poll():
+                    self._inbox.append(self._connection.recv())
             except (EOFError, OSError) as error:
-                self._fail_session(f"EEG worker connection closed: {error}")
-                return self._empty()
-            if message is not None:
-                kind = message[0]
+                closed = error
+            if self._inbox:
+                kind = self._inbox[0][0]
                 if kind == "error":
-                    self._fail_session(message[2], retryable=message[1])
+                    _, retryable, reason = self._inbox.popleft()
+                    self._fail_session(reason, retryable=retryable)
                     return self._empty()
                 if kind == "ready":
+                    self._inbox.popleft()
                     self._phase = "streaming"
                     self._session_ready = True
                     self._last_data_at = now
                     self._event("connected")
-                elif kind == "data":
-                    if now - message[4] > self.no_data_timeout:
-                        self._fail_session("EEG worker data exceeded the freshness deadline")
-                        return self._empty()
-                    chunk = EEGChunk(message[1], message[2], message[3], self.segment_id)
-                    self._last_data_at = now
-                    self._episode_attempts = 0
-                    self._has_data = True
-                    self._session_has_data = True
-                    self._state = "streaming"
-                    if self._pending_recovery:
-                        self._stats["reconnects"] += 1
-                        self._pending_recovery = False
-                        self._event("recovered")
-                    return chunk
-                else:
-                    self._fail_session(f"Unknown EEG worker message: {kind}", retryable=False)
-                    return self._empty()
+                    return None
+                if kind == "data":
+                    return self._take_data(now)
+                self._fail_session(f"Unknown EEG worker message: {kind}", retryable=False)
+                return self._empty()
+            if closed is not None:
+                self._fail_session(f"EEG worker connection closed: {closed}")
+                return self._empty()
             if self._phase == "starting" and now >= self._deadline:
-                self._fail_session("BrainFlow connection deadline exceeded")
+                self._fail_session("BrainFlow connection deadline exceeded", unresponsive=True)
                 return self._empty()
             if self._phase == "streaming" and now - self._last_data_at >= self.no_data_timeout:
-                self._fail_session(f"No EEG samples for {self.no_data_timeout:g} seconds")
+                self._fail_session(f"No EEG samples for {self.no_data_timeout:g} seconds", unresponsive=True)
                 return self._empty()
             if not self._process.is_alive() and not self._connection.poll():
                 self._fail_session(f"EEG worker exited with code {self._process.exitcode}")
@@ -313,6 +327,34 @@ class RecoveringBrainFlowSource(EEGSource):
         if self._phase == "failed":
             raise self._error or RuntimeError("EEG worker failed")
         return None
+
+    def _take_data(self, now: float) -> EEGChunk:
+        """Merge the queued data messages that belong to one worker segment."""
+        worker_segment = self._inbox[0][4]
+        batch = []
+        while self._inbox and self._inbox[0][0] == "data" and self._inbox[0][4] == worker_segment:
+            batch.append(self._inbox.popleft())
+        if self._worker_segment is not None and worker_segment != self._worker_segment:
+            self.segment_id += 1
+            self._stats["sequence_gaps"] += 1
+            self._event("sequence_gap", "package counter jumped; session kept")
+        self._worker_segment = worker_segment
+        chunk = EEGChunk(
+            np.concatenate([message[1] for message in batch], axis=1),
+            np.concatenate([message[2] for message in batch]),
+            np.concatenate([message[3] for message in batch]),
+            self.segment_id,
+        )
+        self._last_data_at = now
+        self._episode_attempts = 0
+        self._has_data = True
+        self._session_has_data = True
+        self._state = "streaming"
+        if self._pending_recovery:
+            self._stats["reconnects"] += 1
+            self._pending_recovery = False
+            self._event("recovered")
+        return chunk
 
     def read(self, timeout: float = 0.25) -> EEGChunk:
         if not np.isfinite(timeout) or timeout < 0:

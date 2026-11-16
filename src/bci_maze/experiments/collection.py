@@ -14,7 +14,7 @@ from bci_maze.stopping import defer_stop
 from bci_maze.lk_mini.cli import source_from_args
 from bci_maze.lk_mini.quality import assess_signal_quality
 from bci_maze.lk_mini.recording import (
-    ContinuousRecorder, TrialRecord, save_mi_recording as _save_standard_recording,
+    STREAM_FRESHNESS_SECONDS, ContinuousRecorder, TrialRecord, save_mi_recording as _save_standard_recording,
 )
 from bci_maze.lk_mini.source import DEFAULT_CHANNEL_NAMES
 
@@ -30,6 +30,10 @@ BASELINE_PROTOCOL = {
     "instruction": "放松双手、保持静止、注视中央；方向提示在基线结束后出现。",
     "interval_convention": "start_sample inclusive, stop_sample exclusive",
 }
+
+
+class TrialRejected(ValueError):
+    """The current attempt cannot be kept; the session continues with the next attempt."""
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,13 @@ def _save_paired_recording(path, *, baseline_epochs, baseline_intervals, **kwarg
         ),
     )
 
+def _recorded_segment(recorder, start: int, stop: int, segment: int) -> np.ndarray:
+    try:
+        return recorder.segment(start, stop, segment_id=segment)
+    except ValueError as error:  # the window crosses a connection segment
+        raise TrialRejected(str(error)) from error
+
+
 def extract_trial_pair(recorder, baseline_cursor: tuple[int, int],
                        active_cursor: tuple[int, int], sample_rate: int):
     """Reject a gap anywhere from the baseline through the end of the task."""
@@ -130,14 +141,12 @@ def extract_trial_pair(recorder, baseline_cursor: tuple[int, int],
     baseline_stop = baseline_start + int(round(BASELINE_SECONDS * sample_rate))
     active_stop = active_start + int(round(ACTIVE_SECONDS * sample_rate))
     if active_segment != segment:
-        raise ValueError("stream_segment_changed")
+        raise TrialRejected("stream_segment_changed")
     if baseline_stop > active_start or recorder.sample_count < active_stop:
-        raise ValueError("incomplete_baseline_or_active_window")
-    combined = recorder.segment(baseline_start, active_stop, segment_id=segment)
+        raise TrialRejected("incomplete_baseline_or_active_window")
+    combined = _recorded_segment(recorder, baseline_start, active_stop, segment)
     baseline = combined[:, :baseline_stop - baseline_start].copy()
     epoch = combined[:, active_start - baseline_start:].copy()
-    if baseline.shape[1] != baseline_stop - baseline_start or epoch.shape[1] != active_stop - active_start:
-        raise ValueError("incomplete_baseline_or_active_window")
     return baseline, epoch, dict(start_sample=baseline_start, stop_sample=baseline_stop, segment_id=segment)
 
 
@@ -195,8 +204,8 @@ def collect_experiment(args, *, source_factory=None, recorder_factory=None,
         return sum(q.status == "good" for q in quality), len(names), details or "全部通道良好"
 
     def fresh_stream():
-        age = getattr(recorder, "last_sample_age", 0.0)
-        return age is not None and age <= .5
+        age = recorder.last_sample_age
+        return age is not None and age <= STREAM_FRESHNESS_SECONDS
 
     def counters():
         return dict(attempt_index=len(attempts) - 1, total_attempts=len(attempts),
@@ -215,7 +224,7 @@ def collect_experiment(args, *, source_factory=None, recorder_factory=None,
         phase_cursor = recorder.cursor()
         marker = dict(phase=phase, requested_at=time.time(), requested_monotonic=time.monotonic(),
                       duration_seconds=duration, start_sample=phase_cursor[0],
-                      start_segment_id=phase_cursor[1], last_sample_age=getattr(recorder, "last_sample_age", None))
+                      start_segment_id=phase_cursor[1], last_sample_age=recorder.last_sample_age)
         if pending is not None:
             pending["phase_timings"].append(marker)
         emit_progress(phase, label=label, trial_index=slot_index, total_trials=len(schedule),
@@ -255,8 +264,8 @@ def collect_experiment(args, *, source_factory=None, recorder_factory=None,
             recorder.wait_for_samples(stop, timeout=min(2.0, max(0.0, duration_limit - (time.monotonic() - started))),
                                       segment_id=segment)
         if recorder.sample_count < stop:
-            raise ValueError("incomplete_window")
-        recorder.segment(start, stop, segment_id=segment)
+            raise TrialRejected("incomplete_window")
+        _recorded_segment(recorder, start, stop, segment)
 
     @defer_stop()
     def begin_attempt(attempt_id, baseline_cursor):
@@ -329,7 +338,7 @@ def collect_experiment(args, *, source_factory=None, recorder_factory=None,
                        else "error" if error else "target_met" if retained == len(schedule) else "target_not_met",
                        stop_reason="user_interrupted" if interrupted else stop_reason or ("target_met" if retained == len(schedule) else "attempt_limits_reached"),
                        max_attempts_per_slot=max_attempts, stable_wait_timeout_seconds=wait_limit,
-                       max_duration_seconds=duration_limit, freshness_limit_seconds=.5, last_planned_slot=slot_index,
+                       max_duration_seconds=duration_limit, freshness_limit_seconds=STREAM_FRESHNESS_SECONDS, last_planned_slot=slot_index,
                        last_retry_index=retry_index,
                        raw_samples=int(continuous.shape[1]), raw_seconds=continuous.shape[1] / rate)
         path = _save_paired_recording(
@@ -392,10 +401,10 @@ def collect_experiment(args, *, source_factory=None, recorder_factory=None,
                                 interrupted = True
                                 break
                             if not fresh_stream() or recorder.recovering:
-                                raise ValueError("stale_stream_before_active")
+                                raise TrialRejected("stale_stream_before_active")
                             active_cursor = recorder.cursor()
                             if active_cursor[1] != baseline_cursor[1]:
-                                raise ValueError("stream_segment_changed_before_active")
+                                raise TrialRejected("stream_segment_changed_before_active")
                             pending.update(start_sample=active_cursor[0], active_start_sample=active_cursor[0],
                                            active_segment_id=active_cursor[1], active_stop_sample=active_cursor[0] + round(rate * ACTIVE_SECONDS),
                                            cue_monotonic=time.monotonic())
@@ -408,7 +417,7 @@ def collect_experiment(args, *, source_factory=None, recorder_factory=None,
                             with defer_stop():
                                 baseline, epoch, interval = extract_trial_pair(recorder, baseline_cursor, active_cursor, rate)
                                 accepted = commit_trial(attempt_id, active_cursor, baseline, epoch, interval)
-                        except ValueError as exception:
+                        except TrialRejected as exception:
                             end_attempt("discarded", str(exception))
                             print(f"计划第 {slot_index + 1} 次，尝试 {retry_index + 1} 未完成：{exception}", flush=True)
                         if not show("rest", "休息", "+", "停止任务，放松双手，可自然眨眼。", rng.uniform(2, 3)):

@@ -8,6 +8,14 @@ from pathlib import Path
 from .source import DEFAULT_CHANNEL_INDICES, DEFAULT_CHANNEL_NAMES, EEGSource, create_source
 
 
+RECOVERY_PROFILES = {
+    "standard": dict(connect_timeout=12.0, no_data_timeout=3.0, shutdown_timeout=4.0,
+                     retry_delay=0.5, max_retry_delay=3.0, device_timeout=5),
+    "fast": dict(connect_timeout=8.0, no_data_timeout=1.5, shutdown_timeout=1.5,
+                 retry_delay=0.2, max_retry_delay=1.0, device_timeout=2),
+}
+
+
 def parse_channel_indices(value: str) -> tuple[int, ...]:
     try:
         indices = tuple(int(part.strip()) - 1 for part in value.split(",") if part.strip())
@@ -50,13 +58,17 @@ def add_source_arguments(parser: argparse.ArgumentParser) -> None:
         "--auto-reconnect", action=argparse.BooleanOptionalAction, default=True,
         help="isolate and automatically reconnect BrainFlow sessions (default: enabled)",
     )
-    parser.add_argument("--connect-timeout", type=float, default=12.0, help="deadline for one BrainFlow connection attempt")
-    parser.add_argument("--no-data-timeout", type=float, default=3.0, help="restart BrainFlow after this many seconds without EEG")
+    parser.add_argument(
+        "--recovery-profile", choices=tuple(RECOVERY_PROFILES), default="standard",
+        help="BrainFlow recovery timing preset; the timing options below override single values",
+    )
+    parser.add_argument("--connect-timeout", type=float, help="deadline for one BrainFlow connection attempt (standard: 12)")
+    parser.add_argument("--no-data-timeout", type=float, help="restart BrainFlow after this many seconds without EEG (standard: 3)")
     parser.add_argument("--max-retries", type=int, default=0, help="consecutive retries; 0 retries until stopped")
-    parser.add_argument("--retry-delay", type=float, default=0.5, help="initial retry delay in seconds")
-    parser.add_argument("--max-retry-delay", type=float, default=3.0, help="maximum retry delay in seconds")
-    parser.add_argument("--shutdown-timeout", type=float, default=4.0, help="grace period before terminating an unresponsive owned worker")
-    parser.add_argument("--device-timeout", type=int, default=5, help="BrainFlow HTTP timeout in seconds")
+    parser.add_argument("--retry-delay", type=float, help="initial retry delay in seconds (standard: 0.5)")
+    parser.add_argument("--max-retry-delay", type=float, help="maximum retry delay in seconds (standard: 3)")
+    parser.add_argument("--shutdown-timeout", type=float, help="grace period before terminating an unresponsive owned worker (standard: 4)")
+    parser.add_argument("--device-timeout", type=int, help="BrainFlow HTTP timeout in seconds (standard: 5)")
     parser.add_argument("--lsl-name", help="optional exact LSL stream name; otherwise type=EEG")
     parser.add_argument("--replay", type=Path, help="recording NPZ used by replay backend")
     parser.add_argument("--no-realtime", action="store_true", help="do not pace synthetic/replay data")
@@ -65,6 +77,10 @@ def add_source_arguments(parser: argparse.ArgumentParser) -> None:
 def source_from_args(args: argparse.Namespace) -> EEGSource:
     if len(args.channels) != len(args.channel_names):
         raise ValueError("--channels and --channel-names must contain the same number of items")
+    timing = dict(RECOVERY_PROFILES[getattr(args, "recovery_profile", "standard")])
+    for name in timing:
+        if getattr(args, name, None) is not None:
+            timing[name] = getattr(args, name)
     return create_source(
         args.backend,
         sample_rate=args.sample_rate,
@@ -77,11 +93,6 @@ def source_from_args(args: argparse.Namespace) -> EEGSource:
         replay_path=args.replay,
         realtime=not args.no_realtime,
         auto_reconnect=getattr(args, "auto_reconnect", True),
-        connect_timeout=getattr(args, "connect_timeout", 12.0),
-        no_data_timeout=getattr(args, "no_data_timeout", 3.0),
         max_retries=getattr(args, "max_retries", 0),
-        retry_delay=getattr(args, "retry_delay", 0.5),
-        max_retry_delay=getattr(args, "max_retry_delay", 3.0),
-        shutdown_timeout=getattr(args, "shutdown_timeout", 4.0),
-        device_timeout=getattr(args, "device_timeout", 5),
+        **timing,
     )

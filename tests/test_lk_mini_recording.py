@@ -239,3 +239,23 @@ def test_second_recorder_cannot_close_source_owned_by_first():
         assert source.running
         assert first.wait_for_samples(12, timeout=1)
     assert not source.running
+
+
+def test_recorder_reports_a_stalled_stream_as_not_fresh(monkeypatch):
+    class StallingSource(FiniteSource):
+        stalled = False
+
+        def read(self, timeout=0.25):
+            if self.stalled:
+                return EEGChunk(np.empty((2, 0)), np.empty(0))
+            self.position = 0  # endless stream until the stall
+            return super().read(timeout)
+
+    source = StallingSource()
+    monkeypatch.setattr("bci_maze.lk_mini.recording.STREAM_FRESHNESS_SECONDS", 0.05)
+    with ContinuousRecorder(source) as recorder:
+        assert recorder.wait_for_samples(4, timeout=1)
+        assert recorder.fresh
+        source.stalled = True
+        time.sleep(0.2)
+        assert not recorder.fresh and not recorder.recovering

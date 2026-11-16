@@ -103,8 +103,8 @@ def ready():
     return ("ready",)
 
 
-def data(at=100.0):
-    return ("data", np.ones((16, 2)), np.asarray([at, at + 0.004]), np.asarray([1.0, 1.004]), at)
+def data(at=100.0, segment=0):
+    return ("data", np.ones((16, 2)), np.asarray([at, at + 0.004]), np.asarray([1.0, 1.004]), segment)
 
 
 def source_for(sessions, **kwargs):
@@ -130,6 +130,17 @@ def test_cli_enables_async_recovery_and_can_select_single_session():
     assert isinstance(source, RecoveringBrainFlowSource)
     assert source.max_retries == 0
     assert isinstance(source_from_args(parser.parse_args(["--no-auto-reconnect"])), BrainFlowSource)
+
+
+def test_cli_recovery_profile_sets_timing_and_single_options_override_it():
+    parser = argparse.ArgumentParser()
+    add_source_arguments(parser)
+    standard = source_from_args(parser.parse_args([]))
+    assert (standard.connect_timeout, standard.no_data_timeout, standard.shutdown_timeout,
+            standard.retry_delay, standard.max_retry_delay, standard.timeout) == (12.0, 3.0, 4.0, 0.5, 3.0, 5)
+    fast = source_from_args(parser.parse_args(["--recovery-profile", "fast", "--no-data-timeout", "2"]))
+    assert (fast.connect_timeout, fast.no_data_timeout, fast.shutdown_timeout,
+            fast.retry_delay, fast.max_retry_delay, fast.timeout) == (8.0, 2.0, 1.5, 0.2, 1.0, 2)
 
 
 @pytest.mark.parametrize("error,retry", [
@@ -162,7 +173,7 @@ def test_initial_failure_retries_without_claiming_recovery_or_gap(clock):
         first = next_data(source)
         assert first.segment_id == 0
         assert not source.recovering
-        assert source.recovery_stats == dict(attempts=2, reconnects=0, gaps=0, failures=1, forced_reconnects=0)
+        assert source.recovery_stats == dict(attempts=2, reconnects=0, gaps=0, failures=1, forced_reconnects=0, sequence_gaps=0)
     assert all(process.closed for process in context.processes)
     assert source.recovery_stats["attempts"] == 2
 
@@ -201,6 +212,51 @@ def test_no_data_timeout_reconnects_and_does_not_count_ready_as_recovered(clock)
         assert source.recovering
         assert next_data(source).segment_id == 1
         assert source.recovery_stats["reconnects"] == 1
+
+
+def test_one_read_returns_everything_a_slow_consumer_missed(clock):
+    source, context = source_for([[ready(), data(100.0), data(100.008), data(100.016)]], no_data_timeout=3)
+    with source:
+        clock[0] = 110.0  # the consumer was busy for longer than the no-data timeout
+        chunk = next_data(source)
+        assert chunk.data.shape == (16, 6)
+        assert np.allclose(np.diff(chunk.monotonic_timestamps), 0.004)
+        assert chunk.received_timestamps.shape == (6,)
+        assert not source.recovering and source.recovery_stats["failures"] == 0
+        assert len(context.processes) == 1
+
+
+def test_package_jump_advances_segment_and_keeps_the_session(clock):
+    source, context = source_for([[ready(), data(100.0), data(100.008), data(100.5, segment=1), data(100.508, segment=1)]])
+    with source:
+        first, second = next_data(source), next_data(source)
+        assert (first.segment_id, first.data.shape[1]) == (0, 4)
+        assert (second.segment_id, second.data.shape[1]) == (1, 4)
+        assert source.segment_id == 1 and not source.recovering
+        assert source.recovery_stats == dict(attempts=1, reconnects=0, gaps=0, failures=0,
+                                             forced_reconnects=0, sequence_gaps=1)
+        assert [event["type"] for event in source.recovery_events] == ["connecting", "connected", "sequence_gap"]
+        assert len(context.processes) == 1
+
+
+def test_silent_device_shortens_the_wait_for_a_clean_worker_exit(clock):
+    context = FakeContext([[ready(), data()], [ready(), data(at=110.0)]], hung=True)
+    source = RecoveringBrainFlowSource(_context=context, retry_delay=0, max_retry_delay=0,
+                                       no_data_timeout=3, shutdown_timeout=4)
+    source.start()
+    next_data(source)
+    clock[0] = 103.0
+    source.read(timeout=0)  # no data for 3 s: retire the worker
+    clock[0] = 103.0 + recovery.UNRESPONSIVE_SHUTDOWN_SECONDS - 0.1
+    source.read(timeout=0)
+    assert not context.processes[0].terminated
+    clock[0] = 103.0 + recovery.UNRESPONSIVE_SHUTDOWN_SECONDS
+    source.read(timeout=0)
+    assert context.processes[0].terminated
+    exited = [event for event in source.recovery_events if event["type"] == "worker_exited"]
+    assert exited and "terminated" in exited[0]["reason"]
+    context.hung = False
+    source.stop()
 
 
 def test_config_error_is_not_retried_and_original_reason_survives_cleanup(clock):

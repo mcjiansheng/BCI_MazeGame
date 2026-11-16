@@ -78,7 +78,7 @@ def main() -> int:
                 ):
                     break
                 chunk = source.read(timeout=min(0.25, max(0.0, deadline - time.monotonic())))
-                recovering = bool(getattr(source, "recovering", False))
+                recovering = bool(source.recovering)
                 if int(chunk.segment_id) != current_segment or recovering:
                     display = np.empty((len(channel_names), 0), dtype=np.float64)
                     quality = None
@@ -132,8 +132,8 @@ def main() -> int:
                 timestamps=np.empty(0), received_timestamps=np.empty(0),
                 segment_ids=np.empty(0, dtype=np.int64), sample_rate=np.asarray(sample_rate),
                 channel_names=np.asarray(channel_names), segments_json=np.asarray("[]"),
-                recovery_stats_json=np.asarray(json.dumps(dict(getattr(source, "recovery_stats", {})))),
-                recovery_events_json=np.asarray(json.dumps(list(getattr(source, "recovery_events", [])))),
+                recovery_stats_json=np.asarray(json.dumps(dict(source.recovery_stats))),
+                recovery_events_json=np.asarray(json.dumps(list(source.recovery_events))),
                 capture_error=np.asarray(capture_error or "No EEG samples received"),
                 capture_interrupted=np.asarray(True),
             )
@@ -149,8 +149,8 @@ def main() -> int:
          "start_timestamp": float(timestamps[start]), "stop_timestamp": float(timestamps[stop - 1])}
         for start, stop in zip(segment_starts, segment_stops)
     ]
-    recovery_stats = dict(getattr(source, "recovery_stats", {}))
-    recovery_events = list(getattr(source, "recovery_events", []))
+    recovery_stats = dict(source.recovery_stats)
+    recovery_events = list(source.recovery_events)
     elapsed = max(time.monotonic() - started, 1e-9)
     timestamp_span = float(received_timestamps[-1] - received_timestamps[0]) if timestamps.size >= 2 else 0.0
     timestamps_monotonic = bool(timestamps.size < 2 or np.all(np.diff(timestamps) > 0))

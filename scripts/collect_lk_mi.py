@@ -15,6 +15,7 @@ from bci_maze.stopping import defer_stop
 from bci_maze.lk_mini.cli import add_source_arguments, source_from_args
 from bci_maze.lk_mini.quality import assess_signal_quality
 from bci_maze.lk_mini.recording import (
+    STREAM_FRESHNESS_SECONDS,
     ContinuousRecorder,
     TrialRecord,
     save_mi_recording,
@@ -222,6 +223,7 @@ def collection_configuration(args: argparse.Namespace, timing: dict, total_trial
         "cue_seconds": args.cue_seconds,
         "task": "motor_imagery",
         "imagery_seconds": args.imagery_seconds,
+        "freshness_limit_seconds": STREAM_FRESHNESS_SECONDS,
         "rest_range_seconds": [args.rest_min, args.rest_max],
         "warmup_seconds": args.warmup_seconds,
         "block_rest_seconds": args.block_rest_seconds,
@@ -352,8 +354,8 @@ def main() -> int:
             segment_ids=recorder.snapshot_segment_ids(),
             received_timestamps=recorder.snapshot_received_timestamps(),
             discarded_trials=discarded_trials,
-            recovery_stats=dict(getattr(source, "recovery_stats", {})),
-            recovery_events=list(getattr(source, "recovery_events", [])),
+            recovery_stats=dict(source.recovery_stats),
+            recovery_events=list(source.recovery_events),
             configuration={
                 **configuration,
                 "sample_rate": actual_sample_rate,
@@ -410,7 +412,8 @@ def main() -> int:
                     f"第 {block + 1}/{args.blocks} 组   第 {trial_index + 1}/{total_trials} 次\n"
                     + trial_progress(trials, discarded_trials)
                 )
-                while recorder.recovering or recorder.recent(actual_sample_rate * 2).shape[1] < actual_sample_rate * 2:
+                while (recorder.recovering or not recorder.fresh
+                       or recorder.recent(actual_sample_rate * 2).shape[1] < actual_sample_rate * 2):
                     if not display.show(
                         "等待数据", "+", "保持放松，连接恢复后继续下一次提示",
                         progress, 0.5, quality_provider,
@@ -446,11 +449,17 @@ def main() -> int:
 
                 start_sample, trial_segment = recorder.cursor()
                 cue_time = time.monotonic()
+                cue_sample_age = recorder.last_sample_age
                 active_trial = {
                     "trial_index": trial_index, "block": block, "label": label,
                     "start_sample": start_sample, "segment_id": trial_segment,
-                    "cue_monotonic": cue_time,
+                    "cue_monotonic": cue_time, "cue_sample_age": cue_sample_age,
                 }
+                if recorder.recovering or not recorder.fresh:
+                    discarded_trials.append({**active_trial, "reason": "stale_stream_before_imagery"})
+                    active_trial = None
+                    print(f"Trial {trial_index + 1} 已丢弃：stale_stream_before_imagery；保留此前完成的 trial。")
+                    continue
                 if not display.show(
                     "开始运动想象",
                     symbol,
@@ -486,6 +495,7 @@ def main() -> int:
                                 cue_monotonic=cue_time,
                                 artifact=display.consume_artifact(),
                                 segment_id=trial_segment,
+                                cue_sample_age=cue_sample_age,
                             )
                             trials.append(trial)
                             epochs.append(epoch)

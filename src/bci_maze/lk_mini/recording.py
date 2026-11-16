@@ -19,6 +19,12 @@ from .provenance import BACKEND_SOURCES
 from bci_maze.stopping import defer_stop
 
 
+# A task window may start only when the newest batch is this recent. The start
+# index is the count of received samples, so an older batch would move the
+# window back to data acquired before the cue.
+STREAM_FRESHNESS_SECONDS = 0.5
+
+
 @dataclass
 class TrialRecord:
     trial_index: int
@@ -29,6 +35,7 @@ class TrialRecord:
     cue_monotonic: float
     artifact: bool = False
     segment_id: int = 0
+    cue_sample_age: float | None = None
 
 
 class ContinuousRecorder:
@@ -60,7 +67,7 @@ class ContinuousRecorder:
 
     @property
     def recovering(self) -> bool:
-        return bool(getattr(self.source, "recovering", False))
+        return bool(self.source.recovering)
 
     @property
     def last_sample_age(self) -> float | None:
@@ -68,6 +75,11 @@ class ContinuousRecorder:
         with self._lock:
             received = self._last_received_at
         return None if received is None else max(0.0, time.monotonic() - received)
+
+    @property
+    def fresh(self) -> bool:
+        age = self.last_sample_age
+        return age is not None and age <= STREAM_FRESHNESS_SECONDS
 
     def cursor(self) -> tuple[int, int]:
         """Take an atomic sample/segment marker at the imagery cue."""
@@ -94,7 +106,7 @@ class ContinuousRecorder:
 
     def _run(self) -> None:
         try:
-            timing = None if getattr(self.source, "validates_timing", False) else StreamTimingGuard(self.source.sample_rate)
+            timing = None if self.source.validates_timing else StreamTimingGuard(self.source.sample_rate)
             last_sample_time = time.monotonic()
             while not self._stop_event.is_set():
                 chunk = self.source.read(timeout=0.25)

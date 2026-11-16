@@ -135,7 +135,7 @@ def main() -> int:
             started = time.monotonic()
             transport.start(started, sample_rate, channel_names, window_samples)
             deadline = started + args.duration if args.duration > 0 else float("inf")
-            timing = None if getattr(source, "validates_timing", False) else StreamTimingGuard(sample_rate)
+            timing = None if source.validates_timing else StreamTimingGuard(sample_rate)
             last_sample_time = started
             current_segment = 0
             was_recovering = False
@@ -147,7 +147,7 @@ def main() -> int:
                 chunk = source.read(timeout=min(0.25, max(0.0, deadline - time.monotonic())))
                 read_monotonic = time.monotonic()
                 transport.observe(chunk, source, read_monotonic)
-                recovering = bool(getattr(source, "recovering", False))
+                recovering = bool(source.recovering)
                 if int(chunk.segment_id) != current_segment or (recovering and not was_recovering):
                     if game is not None:
                         game.set_stream_ready(False)
@@ -168,7 +168,7 @@ def main() -> int:
                         "segment_id": current_segment,
                         "label": "unknown", "accepted": False,
                         "reason": "stream_recovering" if recovering else "segment_changed",
-                        "recovery_stats": dict(getattr(source, "recovery_stats", {})),
+                        "recovery_stats": dict(source.recovery_stats),
                     }
                     log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
                     log_file.flush()

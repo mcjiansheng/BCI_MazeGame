@@ -32,6 +32,10 @@ RATE_COMMANDS = {250: "~6", 500: "~5", 1000: "~4"}
 GAIN_CODES = {1: 0, 2: 1, 4: 2, 6: 3, 8: 4, 12: 5, 24: 6}
 # Capture continuity tolerance for jittery LSL sender stamps.
 LSL_MAX_GAP_SECONDS = 0.1
+# A package-counter jump on a live stream opens a new segment. This many jumps
+# inside the window indicate a corrupted session and request a rebuild.
+SEQUENCE_GAP_LIMIT = 3
+SEQUENCE_GAP_WINDOW_SECONDS = 10.0
 
 
 def _lsl_max_sample_gap(value: float) -> float:
@@ -95,16 +99,8 @@ class EEGSource(ABC):
     validates_timing = False
 
     @property
-    def stream_segment_id(self) -> int:
-        return self.segment_id
-
-    @property
     def recovering(self) -> bool:
         return False
-
-    @property
-    def is_recovering(self) -> bool:
-        return self.recovering
 
     @property
     def connection_state(self) -> str:
@@ -248,6 +244,9 @@ class BrainFlowSource(EEGSource):
         self._previous_package: int | None = None
         self._sample_position = 0
         self._sample_origin: float | None = None
+        self._pending_chunks: deque[EEGChunk] = deque()
+        self._sequence_gap_times: deque[float] = deque(maxlen=SEQUENCE_GAP_LIMIT)
+        self.sequence_gaps = 0
 
     def start(self) -> None:
         if self._board is not None:
@@ -288,6 +287,10 @@ class BrainFlowSource(EEGSource):
             self._previous_package = None
             self._sample_position = 0
             self._sample_origin = None
+            self._pending_chunks.clear()
+            self._sequence_gap_times.clear()
+            self.segment_id = 0
+            self.sequence_gaps = 0
             self._board = board
         except BaseException:
             # Cleanup must not replace the original initialization exception.
@@ -303,43 +306,78 @@ class BrainFlowSource(EEGSource):
     def read(self, timeout: float = 0.25) -> EEGChunk:
         if self._board is None:
             raise RuntimeError("Source has not been started")
+        if self._pending_chunks:
+            return self._next_pending()
         deadline = time.monotonic() + timeout
         while True:
             board_data = self._board.get_board_data()
             if board_data.shape[1]:
-                rows = [self._brainflow_eeg_channels[index] for index in self.channel_indices]
-                data = np.asarray(board_data[rows, :], dtype=np.float64)
-                # BrainFlow 5.22.2 tracks configured channel gains and returns microvolts.
-                received = np.asarray(
-                    board_data[self._timestamp_channel, :], dtype=np.float64
-                )
-                packages = np.asarray(board_data[self._package_channel, :])
-                if (not np.isfinite(packages).all() or np.any(packages != np.floor(packages))
-                        or np.any((packages < 0) | (packages > 255))):
-                    raise EEGTransportError("Invalid LK-Mini package counters")
-                packages = packages.astype(np.int64)
-                sequence = packages if self._previous_package is None else np.r_[self._previous_package, packages]
-                if np.any(np.diff(sequence) % 256 != 1):
-                    raise EEGTransportError("LK-Mini package discontinuity: a new session is required")
-                self._previous_package = int(packages[-1])
-                # Wi-Fi timestamps describe burst reception, not ADC sampling.
-                if self._sample_origin is None:
-                    self._sample_origin = time.monotonic() - (data.shape[1] - 1) / self.sample_rate
-                timestamps = self._sample_origin + (
-                    self._sample_position + np.arange(data.shape[1])
-                ) / self.sample_rate
-                self._sample_position += data.shape[1]
-                return EEGChunk(data, timestamps, received)
+                self._queue_board_data(board_data)
+                return self._next_pending()
             if time.monotonic() >= deadline:
                 return EEGChunk(
-                    np.empty((len(self.channel_names), 0)), np.empty(0, dtype=np.float64)
+                    np.empty((len(self.channel_names), 0)), np.empty(0, dtype=np.float64),
+                    segment_id=self.segment_id,
                 )
             time.sleep(0.005)
+
+    def _next_pending(self) -> EEGChunk:
+        chunk = self._pending_chunks.popleft()
+        self.segment_id = chunk.segment_id
+        return chunk
+
+    def _queue_board_data(self, board_data: np.ndarray) -> None:
+        rows = [self._brainflow_eeg_channels[index] for index in self.channel_indices]
+        # BrainFlow 5.22.2 tracks configured channel gains and returns microvolts.
+        data = np.asarray(board_data[rows, :], dtype=np.float64)
+        received = np.asarray(board_data[self._timestamp_channel, :], dtype=np.float64)
+        packages = np.asarray(board_data[self._package_channel, :])
+        if (not np.isfinite(packages).all() or np.any(packages != np.floor(packages))
+                or np.any((packages < 0) | (packages > 255))):
+            raise EEGTransportError("Invalid LK-Mini package counters")
+        packages = packages.astype(np.int64)
+        has_previous = self._previous_package is not None
+        sequence = np.r_[self._previous_package, packages] if has_previous else packages
+        # Index of the first sample after each counter jump.
+        jumps = set((np.flatnonzero(np.diff(sequence) % 256 != 1) + (not has_previous)).tolist())
+        self._previous_package = int(packages[-1])
+        now = time.monotonic()
+        total = data.shape[1]
+        segment = self.segment_id
+        bounds = sorted(jumps | {0, total})
+        for start, stop in zip(bounds, bounds[1:]):
+            if start in jumps:
+                # The stream continues after lost samples: keep the session and
+                # restart the sample clock, so no window spans the missing data.
+                self._sequence_gap_times.append(now)
+                self.sequence_gaps += 1
+                if (len(self._sequence_gap_times) == SEQUENCE_GAP_LIMIT
+                        and now - self._sequence_gap_times[0] <= SEQUENCE_GAP_WINDOW_SECONDS):
+                    raise EEGTransportError(
+                        "LK-Mini package discontinuity repeated: a new session is required"
+                    )
+                segment += 1
+                previous_end = self._sample_origin + (self._sample_position - 1) / self.sample_rate
+                self._sample_origin = max(
+                    now - (total - start - 1) / self.sample_rate, previous_end + 1 / self.sample_rate
+                )
+                self._sample_position = 0
+            # Wi-Fi timestamps describe burst reception, not ADC sampling.
+            if self._sample_origin is None:
+                self._sample_origin = now - (total - 1) / self.sample_rate
+            timestamps = self._sample_origin + (
+                self._sample_position + np.arange(stop - start)
+            ) / self.sample_rate
+            self._sample_position += stop - start
+            self._pending_chunks.append(
+                EEGChunk(data[:, start:stop], timestamps, received[start:stop], segment)
+            )
 
     @defer_stop()
     def stop(self) -> None:
         board, self._board = self._board, None
         self._timestamp_channel = None
+        self._pending_chunks.clear()
         if board is None:
             return
         try:

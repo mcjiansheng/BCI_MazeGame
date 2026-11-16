@@ -17,7 +17,7 @@ import uuid
 
 import numpy as np
 
-from bci_maze.lk_mini.cli import add_source_arguments, source_from_args
+from bci_maze.lk_mini.cli import RECOVERY_PROFILES, add_source_arguments, source_from_args
 from bci_maze.lk_mini.game_control import MazeUdpClient
 from bci_maze.lk_mini.quality import assess_signal_quality
 from bci_maze.lk_mini.source import DEFAULT_CHANNEL_NAMES
@@ -29,12 +29,6 @@ SOURCE_KEYS = {"backend", "ip_address", "ip_port", "sample_rate", "lsl_name", "r
 JOB_KEYS = SOURCE_KEYS | {"kind", "subject", "session", "preset", "recordings", "model", "unity_control", "unity_host", "unity_port"} | EXPERIMENT_FIELDS
 DEFAULTS = dict(backend="brainflow", ip_address="192.168.4.1", ip_port=12345,
                 sample_rate=250, unity_host="127.0.0.1", unity_port=7777, recovery_profile="standard")
-RECOVERY_PROFILES = {
-    "standard": dict(connect_timeout=12.0, no_data_timeout=3.0, shutdown_timeout=4.0,
-                     retry_delay=0.5, max_retry_delay=3.0, device_timeout=5),
-    "fast": dict(connect_timeout=8.0, no_data_timeout=1.5, shutdown_timeout=1.5,
-                 retry_delay=0.2, max_retry_delay=1.0, device_timeout=2),
-}
 WORKFLOWS = {"collect": "collect_lk_mi.py", "train": "train_lk_mi.py",
              "finetune": "finetune_lk_semhaf.py", "online": "online_lk_mi.py"}
 

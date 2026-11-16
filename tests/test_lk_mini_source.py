@@ -169,7 +169,7 @@ def fake_brainflow(monkeypatch):
             self.reads += 1
             if self.reads == 1:
                 return np.empty((18, 0))
-            counters = {2: [255.0, 0.0], 3: [1.0, 2.0], 4: [4.0, 5.0]}
+            counters = {2: [255.0, 0.0], 3: [1.0, 2.0], 4: [4.0, 5.0], 5: [6.0, 9.0], 6: [20.0, 21.0]}
             return np.asarray([counters[self.reads]] + [
                 [10.0 * channel, 10.0 * channel + 1] for channel in range(1, 17)
             ] + [[100.000, 100.004]])
@@ -210,13 +210,31 @@ def test_brainflow_source_uses_board_rows_and_timestamps(fake_brainflow, indices
         chunk = source.read()
         second = source.read()
         assert np.isclose(second.monotonic_timestamps[0] - chunk.monotonic_timestamps[-1], 0.004)
-        with pytest.raises(RuntimeError, match="package discontinuity"):
-            source.read()
+        assert chunk.segment_id == second.segment_id == 0
     assert np.allclose(chunk.data, np.asarray([[10.0 * (i + 1), 10.0 * (i + 1) + 1] for i in indices]))
     assert np.allclose(np.diff(chunk.monotonic_timestamps), [0.004])
     assert chunk.received_timestamps.tolist() == [100.0, 100.004]
     assert calls[0] == "~6"
     assert calls[1] == build_all_channel_commands(indices, gain)
+    assert calls[-2:] == ["stop", "release"]
+
+
+def test_package_jump_opens_segment_and_repeated_jumps_request_new_session(fake_brainflow):
+    _, calls = fake_brainflow
+    with BrainFlowSource() as source:
+        before = [source.read(), source.read()][-1]
+        after = source.read()  # counters 2 -> 4: samples were lost, the stream continues
+        assert after.segment_id == source.segment_id == 1
+        assert after.data.shape == (16, 2)
+        assert after.monotonic_timestamps[0] > before.monotonic_timestamps[-1]
+        assert np.allclose(np.diff(after.monotonic_timestamps), [0.004])
+        split = [source.read(), source.read()]  # counters 6 | 9: jump inside one read
+        assert [piece.segment_id for piece in split] == [1, 2]
+        assert [piece.data.shape[1] for piece in split] == [1, 1]
+        assert split[1].monotonic_timestamps[0] > split[0].monotonic_timestamps[-1]
+        assert source.sequence_gaps == 2
+        with pytest.raises(source_module.EEGTransportError, match="repeated"):
+            source.read()  # third jump within the window
     assert calls[-2:] == ["stop", "release"]
 
 

@@ -54,9 +54,9 @@ class TransportLogger:
             entry = self.segments.setdefault(segment, {"sample_count": 0})
             entry["sample_count"] += count
             return
-        recovering = bool(getattr(source, "recovering", False))
-        state = str(getattr(source, "connection_state", "streaming"))
-        events = list(getattr(source, "recovery_events", []))
+        recovering = bool(source.recovering)
+        state = str(source.connection_state)
+        events = list(source.recovery_events)
         key = (state, recovering, segment, len(events))
         first_recovery = False
         if recovering and not self.previous_recovering and self.samples:
@@ -67,13 +67,13 @@ class TransportLogger:
         if key != self.state_key:
             self.write("state", now, state=state, recovering=recovering, segment_id=segment,
                        first_recovery=first_recovery,
-                       recovery_stats=dict(getattr(source, "recovery_stats", {})), recovery_events=events)
+                       recovery_stats=dict(source.recovery_stats), recovery_events=events)
             self.state_key = key
         self.previous_recovering = recovering
         if not count:
             return
         timestamps = chunk.monotonic_timestamps
-        validated = getattr(source, "validates_timing", False)
+        validated = source.validates_timing
         nonfinite_data = int(np.count_nonzero(~np.isfinite(chunk.data)))
         nonfinite_times = 0 if validated else int(np.count_nonzero(~np.isfinite(timestamps)))
         self.nonfinite_data_values += nonfinite_data
@@ -127,9 +127,9 @@ class TransportLogger:
                        first_recovery_elapsed=None if self.first_recovery is None else self.first_recovery - self.started,
                        last_data_elapsed=None if self.last_read is None else self.last_read - self.started,
                        tail_silence_seconds=None if self.last_read is None else max(0.0, capture_end - self.last_read),
-                       state=str(getattr(source, "connection_state", "unknown")),
-                       recovery_stats=dict(getattr(source, "recovery_stats", {})),
-                       recovery_events=list(getattr(source, "recovery_events", [])), error=error)
+                       state=str(source.connection_state),
+                       recovery_stats=dict(source.recovery_stats),
+                       recovery_events=list(source.recovery_events), error=error)
         finally:
             self.file.close()
             self.file = None

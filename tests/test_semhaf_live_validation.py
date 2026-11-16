@@ -58,7 +58,8 @@ def test_live_summary_requires_http_events_fresh_window_and_zero_gap_acceptance(
 def test_transport_logger_counts_nonfinite_and_closes_when_summary_write_fails(tmp_path, monkeypatch):
     logger = TransportLogger(tmp_path / "transport.jsonl")
     logger.start(0, 250, ["C3", "C4"], 1000)
-    source = SimpleNamespace(recovering=False, connection_state="streaming", recovery_stats={}, recovery_events=[])
+    source = SimpleNamespace(recovering=False, connection_state="streaming", recovery_stats={}, recovery_events=[],
+                             validates_timing=False)
     logger.observe(EEGChunk(np.array([[np.nan, 2.0], [1.0, 2.0]]), np.array([1.0, 1.004])), source, 1.1)
     assert logger.nonfinite_data_values == 1
     file = logger.file

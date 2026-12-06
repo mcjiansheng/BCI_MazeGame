@@ -1,4 +1,4 @@
-"""Classify live LK-Mini motor imagery with smoothing and low-confidence rejection."""
+"""Classify live LK-Mini EEG and send hand decisions to Unity."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from bci_maze.lk_mini.display import configure_plot_fonts
 from bci_maze.lk_mini.timing import StreamTimingGuard
 from bci_maze.lk_mini.transport_log import TransportLogger
 from bci_maze.lk_mini.game_control import GameControlWorker, model_control_provenance
+from bci_maze.lk_mini.provenance import PERSONAL_CSP_TASKS
+from bci_maze.lk_mini.source import DEFAULT_CHANNEL_NAMES
 from bci_maze.lk_mini.online import (
     ProbabilitySmoother,
     RollingEEGBuffer,
@@ -50,6 +52,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     add_source_arguments(parser)
     parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--task", choices=PERSONAL_CSP_TASKS,
+                        help="Unity task (default: motor_imagery)")
+    parser.add_argument("--use-model-channels", action="store_true",
+                        help="Use the model channel order and the standard electrode layout for live input")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--step-seconds", type=float, default=0.5)
     parser.add_argument("--history", type=int, default=3)
@@ -76,8 +82,26 @@ def main() -> int:
 
     bundle = load_classifier(args.model, args.device)
     provenance = dict(getattr(bundle, "provenance", {}) or {})
+    model_task = provenance.get("task", "motor_imagery")
+    if args.task is not None and args.task != model_task:
+        requested = "真实握拳" if args.task == "motor_execution" else "运动想象"
+        raise ValueError(f"请为「{requested}」选择同一任务训练的模型。")
     if args.unity_host:
-        provenance = model_control_provenance(bundle, allow_unvalidated=args.allow_unvalidated_control)
+        provenance = model_control_provenance(bundle, task=args.task or "motor_imagery",
+                                              allow_unvalidated=args.allow_unvalidated_control)
+    if args.use_model_channels:
+        if args.backend == "replay":
+            args.replay_channel_names = bundle.channel_names
+        else:
+            args.channel_names = bundle.channel_names
+            if args.backend != "synthetic":
+                missing = [name for name in args.channel_names if name not in DEFAULT_CHANNEL_NAMES]
+                if missing:
+                    raise ValueError(f"模型通道不在控制台标准接线中：{', '.join(missing)}")
+                args.channels = tuple(DEFAULT_CHANNEL_NAMES.index(name) for name in args.channel_names)
+            else:
+                args.channels = tuple(range(len(args.channel_names)))
+    task_prompt = "按所选方向反复握紧并放松对应的手" if model_task == "motor_execution" else "请从现在开始运动想象"
     source = source_from_args(args)
     window_samples = int(round(bundle.config.epoch_seconds * bundle.config.sample_rate))
     step_samples = max(1, int(round(args.step_seconds * bundle.config.sample_rate)))
@@ -124,7 +148,7 @@ def main() -> int:
                 expected_channel_names=bundle.channel_names,
             )
             print(
-                f"在线分类已启动：subject={bundle.subject_id}, classes={bundle.classes}, "
+                f"在线分类已启动：subject={bundle.subject_id}, task={model_task}, classes={bundle.classes}, "
                 f"window={bundle.config.epoch_seconds}s, step={args.step_seconds}s"
             )
             print(f"模型来源：{provenance.get('data_origin', 'unspecified')}；设备：{getattr(bundle, 'device', args.device)}")
@@ -197,9 +221,9 @@ def main() -> int:
                         last_command_time = -1e9
                         if game_snapshot.phase == "waiting":
                             choices = {label: game_snapshot.command_for(label) for label in bundle.classes}
-                            print(f"路口 {game_snapshot.visit_token}：{choices}；重新采集完整运动想象窗口。")
+                            print(f"路口 {game_snapshot.visit_token}：{choices}。{task_prompt}。")
                             if status_text is not None:
-                                status_text.set_text(f"路口决策：左手={choices.get('left_hand')}，右手={choices.get('right_hand')}\n请从现在开始运动想象")
+                                status_text.set_text(f"路口决策：左手={choices.get('left_hand')}，右手={choices.get('right_hand')}\n{task_prompt}")
                                 figure.canvas.draw_idle()
                 if not chunk.data.shape[1]:
                     if source.exhausted:
@@ -251,6 +275,7 @@ def main() -> int:
                     "bad_channels": bad_channels,
                     "model_origin": provenance.get("data_origin", "unspecified"),
                     "model_subject": bundle.subject_id,
+                    "model_task": model_task,
                     "calibration_passed": provenance.get("calibration_passed", False),
                     "control_validated": provenance.get("control_validated", False),
                 }

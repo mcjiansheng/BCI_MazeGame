@@ -207,10 +207,13 @@ def test_recorded_imagery_can_control_with_actual_calibration_result(origin, pas
     assert not control["unvalidated_control_override"]
 
 
-def test_motor_execution_is_not_a_game_control_task():
+def test_motor_execution_requires_its_own_control_mode():
     bundle = SimpleNamespace(provenance=dict(data_origin="hardware_recorded", task="motor_execution"))
-    with pytest.raises(ValueError, match="motor-imagery model"):
+    with pytest.raises(ValueError, match="requires a motor_imagery model"):
         model_control_provenance(bundle, allow_unvalidated=True)
+    control = model_control_provenance(bundle, task="motor_execution")
+    assert control["task"] == "motor_execution"
+    assert not control["control_validated"]
 
 
 @pytest.fixture

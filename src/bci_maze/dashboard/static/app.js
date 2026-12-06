@@ -10,7 +10,7 @@
   const recoveryDefaults = {standard:{no_data_timeout:3,shutdown_timeout:4,retry_delay:0.5},fast:{no_data_timeout:1.5,shutdown_timeout:1.5,retry_delay:0.2}};
   const qualityNames = {good:"● 良好",warning:"▲ 需调整",bad:"■ 异常",waiting:"— 等待"};
   const taskLabels = {collect:"启动采集",train:"开始对照训练",finetune:"开始个人微调",online:"启动在线识别"};
-  const taskDescriptions = {collect:"打开独立的中文提示窗口，按动作提示完成运动想象采集。",train:"使用所选记录训练 CSP + LDA 对照模型，并输出评估报告。",finetune:"从已保存的 SE-MHAF 预训练模型进行个人微调，使用 PyTorch 环境。",online:"加载所选模型进行实时分类，打开概率窗口；勾选游戏控制后应用已有的个人校准校验。"};
+  const taskDescriptions = {collect:"打开独立的中文提示窗口，按动作提示完成运动想象采集。",train:"使用所选记录训练 CSP + LDA 对照模型，并输出评估报告。",finetune:"从已保存的 SE-MHAF 预训练模型进行个人微调，使用 PyTorch 环境。"};
   let config = {channels:defaults,recordings:[],models:[]};
   let latest = {monitor:{state:"idle"},job:{state:"idle"},unity:{}};
   let connected = false, loadingConfig = false, firstConfig = true;
@@ -53,12 +53,25 @@
     }else if(["running","stopping"].includes(j.state)&&["collect","online","experiment_collect"].includes(j.kind)){
       const command=j.command||[];
       const argument=(flag)=>{const index=command.indexOf(flag);return index>=0?command[index+1]:undefined;};
+      const selectPath=(id, path, options)=>{
+        if(!path)return;
+        const normalized=path.replaceAll("\\","/");
+        const selected=options.find((value)=>normalized===value||normalized.endsWith(`/${value}`));
+        if(selected)$(id).value=selected;
+      };
+      if(j.kind==="online"){
+        const task=argument("--task")||"motor_imagery";
+        if($("online-task").value!==task){$("online-task").value=task;updateJobForm();}
+        selectPath("model",argument("--model"),config.models||[]);
+        const unityHost=argument("--unity-host");
+        $("unity-control").checked=Boolean(unityHost);
+        if(unityHost){$("unity-host").value=unityHost;$("unity-port").value=argument("--unity-port")||"7777";}
+      }
       backend=argument("--backend")||"";
       for(const [flag,id] of Object.entries({"--sample-rate":"sample-rate","--ip-address":"ip-address","--ip-port":"ip-port","--lsl-name":"lsl-name"})){
         const value=argument(flag);if(value!==undefined)$(id).value=value;
       }
-      const replay=argument("--replay");
-      if(replay){const normalized=replay.replaceAll("\\","/");const path=(config.recordings||[]).find((value)=>normalized===value||normalized.endsWith(`/${value}`));if(path)$("replay").value=path;}
+      selectPath("replay",argument("--replay"),config.recordings||[]);
       const profile=Object.entries(config.recovery_profiles||recoveryDefaults).find(([,parameters])=>Object.entries(parameters).every(([key,value])=>Number(argument(`--${key.replaceAll("_","-")}`))===value));
       if(profile)$("recovery-profile").value=profile[0];
     }
@@ -101,7 +114,10 @@
     setVisible("subject-field",kind!=="online"); setVisible("collect-fields",kind==="collect");
     setVisible("training-fields",["train","finetune"].includes(kind)); setVisible("online-fields",kind==="online");
     $("recordings").required=["train","finetune"].includes(kind); $("model").required=kind==="online";
-    text("start-job",taskLabels[kind]);text("job-description",taskDescriptions[kind]);
+    const description=kind!=="online"?taskDescriptions[kind]:$("online-task").value==="motor_execution"
+      ?"请选择用真实握拳记录训练的模型。"
+      :"请选择用运动想象记录训练的模型。";
+    text("start-job",taskLabels[kind]);text("job-description",description);
   }
   function fillOptions(id, paths, empty) {
     const element=$(id), previous=new Set(Array.from(element.selectedOptions,(option)=>option.value));
@@ -283,6 +299,10 @@
   $("source-form").addEventListener("submit",(event)=>{event.preventDefault();action("monitor","/api/monitor/start",sourcePayload());});
   $("stop-monitor").addEventListener("click",()=>action("monitor","/api/monitor/stop",{}));
   $("backend").addEventListener("change",updateSourceForm);$("job-kind").addEventListener("change",updateJobForm);
+  $("online-task").addEventListener("change",()=>{
+    $("model").value="";
+    updateJobForm();
+  });
   $("recovery-profile").addEventListener("change",updateRecoveryHint);
   $("monitor-purpose").addEventListener("change",()=>{try{sessionStorage.setItem("mindmaze.monitorPurpose",$("monitor-purpose").value);}catch(error){}updatePurpose();});
   $("wear-state").addEventListener("change",()=>{try{sessionStorage.setItem("mindmaze.wearState",$("wear-state").value);}catch(error){}updateWearState();});
@@ -294,7 +314,7 @@
     if(kind!=="online")payload.subject=$("subject").value.trim();
     if(kind==="collect")Object.assign(payload,{session:$("session").value.trim(),preset:$("preset").value});
     if(["train","finetune"].includes(kind))payload.recordings=orderedRecordings.slice();
-    if(kind==="online")Object.assign(payload,{model:$("model").value,unity_control:$("unity-control").checked,unity_host:$("unity-host").value.trim(),unity_port:Number($("unity-port").value)});
+    if(kind==="online")Object.assign(payload,{task:$("online-task").value,model:$("model").value,unity_control:$("unity-control").checked,unity_host:$("unity-host").value.trim(),unity_port:Number($("unity-port").value)});
     action("job","/api/job/start",payload);
   });
   $("recordings").addEventListener("change",syncRecordingOrder);

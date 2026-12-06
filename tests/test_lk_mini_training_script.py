@@ -74,6 +74,24 @@ def test_training_rejects_motor_execution_recording(monkeypatch, tmp_path):
         train_lk_mi.main()
 
 
+def test_motor_execution_training_preserves_task_and_channel_order(monkeypatch, tmp_path):
+    path = make_training_recording(tmp_path / "motor.npz", "brainflow", "motor_execution")
+    output = tmp_path / "grip.joblib"
+    argv = ["train_lk_mi.py", str(path), "--subject", "S01", "--task", "motor_execution",
+            "--channel-names", "C4,C3", "--output", str(output)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert train_lk_mi.main() == 0
+    bundle = load_model_bundle(output)
+    report = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+    assert bundle.channel_names == ("C4", "C3")
+    assert bundle.provenance["task"] == report["task"] == "motor_execution"
+    assert not bundle.provenance["human_mi_verified"]
+    imagery = make_training_recording(tmp_path / "imagery.npz", "brainflow")
+    monkeypatch.setattr(sys, "argv", [*argv[:2], str(imagery), *argv[2:]])
+    with pytest.raises(ValueError, match="requires motor_execution, got 'motor_imagery'"):
+        train_lk_mi.main()
+
+
 @pytest.mark.parametrize(("backend", "origin", "weak", "passed"), [
     ("brainflow", "hardware_recorded", False, True),
     ("brainflow", "hardware_recorded", True, False),

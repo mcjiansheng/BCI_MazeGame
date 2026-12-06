@@ -19,6 +19,7 @@ import numpy as np
 
 from bci_maze.lk_mini.cli import RECOVERY_PROFILES, add_source_arguments, source_from_args
 from bci_maze.lk_mini.game_control import MazeUdpClient
+from bci_maze.lk_mini.provenance import PERSONAL_CSP_TASKS
 from bci_maze.lk_mini.quality import assess_signal_quality
 from bci_maze.lk_mini.source import DEFAULT_CHANNEL_NAMES
 from .experiments import KINDS as EXPERIMENT_KINDS, FIELDS as EXPERIMENT_FIELDS, build_experiment_command
@@ -26,7 +27,7 @@ from .experiments import KINDS as EXPERIMENT_KINDS, FIELDS as EXPERIMENT_FIELDS,
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE_KEYS = {"backend", "ip_address", "ip_port", "sample_rate", "lsl_name", "replay", "recovery_profile"}
-JOB_KEYS = SOURCE_KEYS | {"kind", "subject", "session", "preset", "recordings", "model", "unity_control", "unity_host", "unity_port"} | EXPERIMENT_FIELDS
+JOB_KEYS = SOURCE_KEYS | {"kind", "subject", "session", "preset", "recordings", "model", "task", "unity_control", "unity_host", "unity_port"} | EXPERIMENT_FIELDS
 DEFAULTS = dict(backend="brainflow", ip_address="192.168.4.1", ip_port=12345,
                 sample_rate=250, unity_host="127.0.0.1", unity_port=7777, recovery_profile="standard")
 WORKFLOWS = {"collect": "collect_lk_mi.py", "train": "train_lk_mi.py",
@@ -302,6 +303,8 @@ class DashboardController:
         kind = payload.get("kind")
         if not isinstance(kind, str) or kind not in set(WORKFLOWS) | EXPERIMENT_KINDS:
             raise ValueError("请选择采集、训练、在线识别或子实验任务。")
+        if "task" in payload and (kind != "online" or payload["task"] not in PERSONAL_CSP_TASKS):
+            raise ValueError("在线识别任务须选择运动想象或真实握拳。")
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8]
         if kind in EXPERIMENT_KINDS:
             return build_experiment_command(self, payload, stamp)
@@ -337,6 +340,8 @@ class DashboardController:
             torch = model.suffix.lower() == ".pt"
             output = self.root / "outputs/online" / f"dashboard-{stamp}.jsonl"
             arguments += ["--model", str(model), "--plot", "--log", str(output)]
+            if "task" in payload:
+                arguments += ["--task", payload["task"], "--use-model-channels"]
             control = payload.get("unity_control", False)
             if type(control) is not bool:
                 raise ValueError("unity_control 必须为布尔值。")

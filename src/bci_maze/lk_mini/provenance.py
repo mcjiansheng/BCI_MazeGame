@@ -5,6 +5,7 @@ BACKEND_SOURCES = {
     "synthetic": "synthetic", "synthetic_mi": "synthetic",
 }
 MODEL_DATA_ORIGINS = {"hardware": "hardware_recorded", "lsl": "lsl_recorded", "synthetic": "synthetic"}
+PERSONAL_CSP_TASKS = ("motor_imagery", "motor_execution")
 
 
 def recording_source(metadata: dict) -> str:

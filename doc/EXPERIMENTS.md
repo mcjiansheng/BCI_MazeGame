@@ -58,6 +58,33 @@
 
 左侧通用合成源可用于检查提示窗口与记录器。具有预设对侧频带变化的示例由“运行仿真演示”生成。NPZ 回放记录通过“分析所选记录”进入离线分析。
 
+### 使用真实握拳控制 Unity
+
+在控制台「05 / 子实验」选择「真实握拳对照」采集，保存的左右手任务记录用于训练个人 CSP＋LDA 模型。下面的命令使用已采集的 S01 记录。训练选用 CH1–CH8，通道名称与帽位按命令中的顺序对应。新采集可把文件列表更换为同一受试者的握拳记录。
+
+```powershell
+$recordings = @(Get-ChildItem 'data/recordings/S01/experiment-motor-20261031*.npz' |
+    Sort-Object Name | Select-Object -ExpandProperty FullName)
+$electrodes = 'FC3,FC4,C3,Cz,C4,CP3,CPz,CP4'
+.\bci-mi.cmd train @recordings --subject S01 --task motor_execution --channel-names $electrodes
+```
+
+在 Unity 打开 `SampleScene` 并进入 Play，在仓库根目录运行以下命令。路口提示出现后，用对应的手反复握紧、放松。程序在当前路口重新累积 4 秒脑电，按提示中的左右手映射选择出口。
+
+```powershell
+$electrodes = 'FC3,FC4,C3,Cz,C4,CP3,CPz,CP4'
+.\bci-mi.cmd online --task motor_execution --model outputs/subject_models/S01/grip_csp_lda.joblib --backend brainflow --channels 1,2,3,4,5,6,7,8 --channel-names $electrodes --unity-host 127.0.0.1 --plot
+```
+
+回放现有 16 通道采集时，可用 `--replay-channel-names` 选择模型需要的 8 路。下面的 S01 文件属于该模型的训练记录，可用来核对分类结果、路口方向和 Unity 回执。
+
+```powershell
+$electrodes = 'FC3,FC4,C3,Cz,C4,CP3,CPz,CP4'
+.\bci-mi.cmd online --task motor_execution --model outputs/subject_models/S01/grip_csp_lda.joblib --backend replay --replay data/recordings/S01/experiment-motor-20261031-152042-1bb78a62.npz --replay-channel-names $electrodes --unity-host 127.0.0.1 --plot
+```
+
+在线日志包含模型任务、分类结果、发出的方向和 Unity 回执。握拳分类器输出左手、右手两类，窗口质量不合格或置信度不足时不出方向指令。真人实戴表现使用独立现场采集评估。
+
 ### 分析已有记录与验证模型
 
 1. 选择对应的子实验入口，填写与记录一致的受试者编号。

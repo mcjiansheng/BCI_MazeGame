@@ -71,6 +71,8 @@ def add_source_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device-timeout", type=int, help="BrainFlow HTTP timeout in seconds (standard: 5)")
     parser.add_argument("--lsl-name", help="optional exact LSL stream name; otherwise type=EEG")
     parser.add_argument("--replay", type=Path, help="recording NPZ used by replay backend")
+    parser.add_argument("--replay-channel-names", type=parse_channel_names,
+                        help="Select and order channels by their names in the replay file")
     parser.add_argument("--no-realtime", action="store_true", help="do not pace synthetic/replay data")
 
 
@@ -91,6 +93,7 @@ def source_from_args(args: argparse.Namespace) -> EEGSource:
         gain=args.gain,
         lsl_name=args.lsl_name,
         replay_path=args.replay,
+        replay_channel_names=getattr(args, "replay_channel_names", None),
         realtime=not args.no_realtime,
         auto_reconnect=getattr(args, "auto_reconnect", True),
         max_retries=getattr(args, "max_retries", 0),

@@ -498,9 +498,11 @@ class ReplaySource(EEGSource):
 
     validates_timing = True
 
-    def __init__(self, path: str | Path, *, realtime: bool = True, chunk_samples: int = 25):
+    def __init__(self, path: str | Path, *, realtime: bool = True, chunk_samples: int = 25,
+                 selected_channels: Sequence[str] | None = None):
         self.path = Path(path)
         self.realtime = realtime
+        self.selected_channels = tuple(selected_channels) if selected_channels is not None else None
         self.chunk_samples = int(chunk_samples)
         if self.chunk_samples <= 0:
             raise ValueError("chunk_samples must be positive")
@@ -511,8 +513,8 @@ class ReplaySource(EEGSource):
         self._timing: StreamTimingGuard | None = None
         self._segment_ids: np.ndarray | None = None
         self._position = 0
-        self._next_emit = 0.0
         self._stream_start = 0.0
+        self._waiting_for_segment = False
 
     def start(self) -> None:
         with np.load(self.path, allow_pickle=False) as loaded:
@@ -542,6 +544,12 @@ class ReplaySource(EEGSource):
             raise ValueError("Replay data must be channels x samples with matching names")
         if sample_rate <= 0 or not channel_names or len(set(channel_names)) != len(channel_names):
             raise ValueError("Replay metadata must contain a positive rate and unique channels")
+        if self.selected_channels is not None:
+            missing = [name for name in self.selected_channels if name not in channel_names]
+            if missing:
+                raise ValueError(f"Replay does not contain requested channels: {', '.join(missing)}")
+            data = data[[channel_names.index(name) for name in self.selected_channels]]
+            channel_names = self.selected_channels
         if recorded_timestamps is not None and recorded_timestamps.shape != (data.shape[1],):
             raise ValueError("Replay timestamps must match the recorded samples")
         if segment_ids is not None and (
@@ -560,8 +568,8 @@ class ReplaySource(EEGSource):
         self.sample_rate = sample_rate
         self.channel_names = channel_names
         self._position = 0
-        self._next_emit = time.monotonic()
-        self._stream_start = self._next_emit
+        self._stream_start = time.monotonic()
+        self._waiting_for_segment = False
 
     def read(self, timeout: float = 0.25) -> EEGChunk:
         if self._data is None:
@@ -569,38 +577,48 @@ class ReplaySource(EEGSource):
         if self._position >= self._data.shape[1]:
             time.sleep(min(timeout, 0.02))
             return EEGChunk(np.empty((len(self.channel_names), 0)), np.empty(0), segment_id=self.segment_id)
-        if self.realtime:
-            delay = self._next_emit - time.monotonic()
-            if delay > 0:
-                time.sleep(min(delay, timeout))
-                if time.monotonic() < self._next_emit:
-                    return EEGChunk(np.empty((len(self.channel_names), 0)), np.empty(0), segment_id=self.segment_id)
         start = self._position
         stop = min(start + self.chunk_samples, self._data.shape[1])
+        segment = self.segment_id
         if self._segment_ids is not None:
             segment = int(self._segment_ids[start])
-            if segment != self.segment_id and self._timing is not None:
-                self._timing.previous = None
-            self.segment_id = segment
-            boundaries = np.flatnonzero(self._segment_ids[start:stop] != self.segment_id)
+            boundaries = np.flatnonzero(self._segment_ids[start:stop] != segment)
             if boundaries.size:
                 stop = start + int(boundaries[0])
-        data = self._data[:, start:stop]
         if self._recorded_timestamps is not None:
             timestamps = self._stream_start + (
                 self._recorded_timestamps[start:stop] - self._recorded_timestamps[0]
             )
-            self._timing.check(timestamps)
         else:
             timestamps = self._stream_start + np.arange(start, stop, dtype=np.float64) / self.sample_rate
+        if self.realtime:
+            emit_at = float(timestamps[-1])
+            if not np.isfinite(emit_at):
+                raise ValueError("Replay timestamps must be finite")
+            delay = emit_at - time.monotonic()
+            if delay > 0:
+                time.sleep(min(delay, timeout))
+                if time.monotonic() < emit_at:
+                    self._waiting_for_segment = segment != self.segment_id
+                    return EEGChunk(np.empty((len(self.channel_names), 0)), np.empty(0), segment_id=self.segment_id)
+        if self._timing is not None:
+            if segment != self.segment_id:
+                self._timing.previous = None
+            self._timing.check(timestamps)
         self._position = stop
-        self._next_emit = time.monotonic() + data.shape[1] / self.sample_rate
-        return EEGChunk(data, timestamps, segment_id=self.segment_id)
+        self.segment_id = segment
+        self._waiting_for_segment = False
+        return EEGChunk(self._data[:, start:stop], timestamps, segment_id=segment)
 
     def stop(self) -> None:
         self._data = None
         self._recorded_timestamps = None
         self._segment_ids = None
+        self._waiting_for_segment = False
+
+    @property
+    def recovering(self) -> bool:
+        return self._waiting_for_segment
 
     @property
     def exhausted(self) -> bool:
@@ -681,6 +699,7 @@ def create_source(
     gain: int = 24,
     lsl_name: str | None = None,
     replay_path: str | Path | None = None,
+    replay_channel_names: Sequence[str] | None = None,
     realtime: bool = True,
     auto_reconnect: bool = True,
     connect_timeout: float = 12.0,
@@ -724,7 +743,7 @@ def create_source(
     if normalized == "replay":
         if replay_path is None:
             raise ValueError("replay backend requires replay_path")
-        return ReplaySource(replay_path, realtime=realtime)
+        return ReplaySource(replay_path, realtime=realtime, selected_channels=replay_channel_names)
     if normalized == "synthetic":
         return SyntheticSource(
             sample_rate=sample_rate,

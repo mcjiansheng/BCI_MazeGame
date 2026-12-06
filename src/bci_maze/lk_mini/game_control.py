@@ -320,10 +320,12 @@ class GameControlWorker:
                 raise RuntimeError("Unity control worker did not stop within its network deadline")
 
 
-def model_control_provenance(bundle: object, *, allow_unvalidated: bool = False) -> dict[str, object]:
+def model_control_provenance(bundle: object, *, task: str = "motor_imagery",
+                             allow_unvalidated: bool = False) -> dict[str, object]:
     provenance = dict(getattr(bundle, "provenance", {}) or {})
-    if provenance.get("task", "motor_imagery") != "motor_imagery":
-        raise ValueError("Unity motor-imagery control requires a motor-imagery model")
+    model_task = provenance.get("task", "motor_imagery")
+    if model_task != task:
+        raise ValueError(f"Unity --task {task} requires a {task} model, got {model_task!r}")
     recorded = provenance.get("data_origin") in {"hardware_recorded", "lsl_recorded"}
     calibration_passed = provenance.get("calibration_passed") is True
     if not recorded and not allow_unvalidated:
@@ -333,6 +335,7 @@ def model_control_provenance(bundle: object, *, allow_unvalidated: bool = False)
         )
     return {
         **provenance,
+        "task": model_task,
         "calibration_passed": calibration_passed,
         "control_validated": recorded and calibration_passed,
         "unvalidated_control_override": not recorded and allow_unvalidated,

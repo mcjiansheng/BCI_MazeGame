@@ -93,13 +93,15 @@ def test_replay_source_reports_eof_and_preserves_sample_timing(tmp_path):
 
 def test_replay_splits_chunks_at_recovery_boundary_and_preserves_gap(tmp_path):
     path = tmp_path / "segmented.npz"
-    np.savez(path, continuous=np.ones((2, 6)), sample_rate=250,
-             channel_names=np.asarray(["C3", "C4"]),
+    data = np.arange(18, dtype=float).reshape(3, 6)
+    np.savez(path, continuous=data, sample_rate=250,
+             channel_names=np.asarray(["C3", "Cz", "C4"]),
              timestamps=np.asarray([10.0, 10.004, 10.008, 15.0, 15.004, 15.008]),
              segment_ids=np.asarray([0, 0, 0, 2, 2, 2]))
-    with ReplaySource(path, realtime=False, chunk_samples=5) as source:
+    with ReplaySource(path, realtime=False, chunk_samples=5, selected_channels=("C4", "C3")) as source:
         first, second = source.read(), source.read()
-        assert first.data.shape == second.data.shape == (2, 3)
+        assert source.channel_names == ("C4", "C3")
+        np.testing.assert_array_equal(np.concatenate((first.data, second.data), axis=1), data[[2, 0]])
         assert first.segment_id == 0 and second.segment_id == 2
         assert np.isclose(second.monotonic_timestamps[0] - first.monotonic_timestamps[-1], 4.992)
         assert source.exhausted

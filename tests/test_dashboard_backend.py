@@ -164,6 +164,12 @@ def test_builds_unique_validated_commands_and_selects_runtime(tmp_path):
     command, _ = controller._build_job(dict(kind="online", model="outputs/pretrained/base.pt", backend="synthetic", unity_control=True))
     assert "--unity-host" in command
     assert "--allow-unvalidated-control" not in command
+    for task in ("motor_execution", "motor_imagery"):
+        selected, _ = controller._build_job(dict(kind="online", model="outputs/pretrained/base.pt", task=task))
+        assert selected[selected.index("--task") + 1] == task
+        assert "--use-model-channels" in selected
+    with pytest.raises(ValueError, match="在线识别任务"):
+        controller._build_job(dict(kind="online", model="outputs/pretrained/base.pt", task="other"))
     with pytest.raises(ValueError):
         controller._build_job({**payload, "subject": "../escape"})
     with pytest.raises(ValueError):

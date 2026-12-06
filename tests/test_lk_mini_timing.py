@@ -1,10 +1,12 @@
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from bci_maze.lk_mini.model import EpochBandpass
 from bci_maze.lk_mini.source import ReplaySource
+from bci_maze.lk_mini import source as source_module
 from bci_maze.lk_mini.timing import StreamTimingGuard
 
 
@@ -64,6 +66,29 @@ def test_replay_requires_segment_for_large_lsl_gap(tmp_path, recorded_boundary):
         else:
             with pytest.raises(ValueError, match="discontinuity"):
                 source.read()
+
+
+def test_realtime_replay_waits_for_recorded_segment_gap(tmp_path, monkeypatch):
+    path = tmp_path / "gap.npz"
+    np.savez(path, data=np.ones((2, 4)), sample_rate=250, channel_names=["C3", "C4"],
+             timestamps=[1., 1.004, 7., 7.004], segment_ids=[0, 0, 1, 1])
+    now = 10.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(source_module, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    with ReplaySource(path, chunk_samples=2) as replay:
+        first = replay.read()
+        assert first.segment_id == 0 and not replay.recovering
+        assert first.monotonic_timestamps[-1] == pytest.approx(now)
+        waiting = replay.read(timeout=0.25)
+        assert waiting.data.shape[1] == 0 and waiting.segment_id == 0 and replay.recovering
+        second = replay.read(timeout=6)
+        assert second.segment_id == 1 and not replay.recovering
+        assert second.monotonic_timestamps[-1] == pytest.approx(now)
+        assert second.monotonic_timestamps[0] - first.monotonic_timestamps[-1] == pytest.approx(5.996)
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf])

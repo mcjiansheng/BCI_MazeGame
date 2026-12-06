@@ -90,7 +90,13 @@
             <div class="field-pair"><div><label for="job-kind">实验步骤</label><select id="job-kind"><option value="collect">1 · 采集个人校准数据</option><option value="finetune">2 · SE-MHAF 个人微调</option><option value="train">2 · CSP + LDA 对照训练</option><option value="online">3 · 在线识别与游戏控制</option></select></div><div id="subject-field"><label for="subject">受试者编号</label><input id="subject" value="S01" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" maxlength="64" autocomplete="off" title="以英文字母或数字开头，可使用下划线和连字符"></div></div>
             <div id="collect-fields" class="field-pair"><div><label for="session">采集会话名称</label><input id="session" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" maxlength="64" autocomplete="off" title="以英文字母或数字开头，可使用下划线和连字符"></div><div><label for="preset">采集方案</label><select id="preset"><option value="short">短轮 · 每类 10 次 / 2 组</option><option value="standard">标准 · 每类 20 次 / 4 组</option><option value="full">完整 · 每类 40 次 / 4 组</option></select></div></div>
             <div id="training-fields" hidden><label for="recordings">选择训练记录</label><select id="recordings" multiple size="4" aria-describedby="recordings-hint"></select><p class="hint" id="recordings-hint">按住 Ctrl 多选同一受试者的记录，再用下方箭头调整为采集时间顺序。模型按此顺序读取并划分评估数据。</p><div class="selected-records-heading">实际输入顺序</div><ol id="recording-order" class="recording-order" aria-label="训练记录输入顺序"></ol><p id="recording-order-empty" class="hint">选择记录后可调整输入顺序。</p></div>
-            <div id="online-fields" hidden><label for="model">在线模型</label><select id="model"></select><label class="checkbox-label"><input type="checkbox" id="unity-control">将识别结果发送至 Unity 游戏</label></div>
+            <div id="online-fields" hidden>
+              <div class="field-pair">
+                <div><label for="online-task">识别任务</label><select id="online-task"><option value="motor_imagery">运动想象</option><option value="motor_execution">真实握拳</option></select></div>
+                <div><label for="model">在线模型</label><select id="model" aria-describedby="job-description"></select></div>
+              </div>
+              <label class="checkbox-label"><input type="checkbox" id="unity-control">将识别结果发送至 Unity 游戏</label>
+            </div>
           </fieldset>
           <p class="hint" id="job-description">打开独立的中文提示窗口，按动作提示完成运动想象采集。</p>
           <div class="button-row"><button class="button primary" id="start-job" type="submit" disabled>启动采集</button><button class="button secondary" id="stop-job" type="button" disabled>停止任务</button><button class="button text-button" id="refresh-files" type="button">刷新文件列表</button></div>

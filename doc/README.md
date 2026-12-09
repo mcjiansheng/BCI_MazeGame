@@ -27,6 +27,7 @@
 - [SE-MHAF-Conformer V2 优化说明](SE-MHAF-Conformer_V2优化说明.md)：V2 的结构和训练策略。
 - [SE-MHAF-Conformer 最终优化与验证报告](SE-MHAF-Conformer_最终优化与验证报告.md)：Final 模型、验证结果和复现实验入口。
 - [SE-MHAF-Conformer 公开数据复现](SE-MHAF复现实验.md)记录六层模型在 BCIC 2a 和 2b 上逐人训练 1,000 轮的设置、准确率和复算入口。
+- [SE-MHAF 会话对齐与微调](SE-MHAF会话对齐与微调.md)对应答辩中的 2a、2b 和本地 16 通道结果，列出了实现位置、训练顺序和复算命令。
 - [迷宫生成与寻路算法原理](迷宫生成与寻路算法原理.md)：Unity 迷宫生成、BFS 寻路和可视化逻辑。
 - [Unity BCI Maze 接口说明](../Maze-game/Assets/README_BCI_Maze.md)：键盘操作、UDP 协议、ACK 语义和 Python 联调。
 - [LK-Mini-EEG16 在线 MI 系统调研与实施工作流](在线MI系统调研与实施工作流.md)：设备资料依据、外部项目与论文调研、当前问题、目标架构、任务顺序和验收条件。

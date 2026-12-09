@@ -1,0 +1,75 @@
+{
+  "dataset": "bcic2b",
+  "band_alignment": false,
+  "surface_laplacian": false,
+  "whole_run_validation": false,
+  "subjects": {
+    "B01": {
+      "trials": 228,
+      "semhaf": 0.7763157894736842,
+      "fbcnet": 0.75
+    },
+    "B02": {
+      "trials": 245,
+      "semhaf": 0.6653061224489796,
+      "fbcnet": 0.49795918367346936
+    },
+    "B03": {
+      "trials": 230,
+      "semhaf": 0.6869565217391305,
+      "fbcnet": 0.6391304347826087
+    },
+    "B04": {
+      "trials": 307,
+      "semhaf": 0.9739413680781759,
+      "fbcnet": 0.9739413680781759
+    },
+    "B05": {
+      "trials": 273,
+      "semhaf": 0.8974358974358975,
+      "fbcnet": 0.8937728937728938
+    },
+    "B06": {
+      "trials": 251,
+      "semhaf": 0.796812749003984,
+      "fbcnet": 0.796812749003984
+    },
+    "B07": {
+      "trials": 232,
+      "semhaf": 0.8922413793103449,
+      "fbcnet": 0.771551724137931
+    },
+    "B08": {
+      "trials": 230,
+      "semhaf": 0.9304347826086956,
+      "fbcnet": 0.9304347826086956
+    },
+    "B09": {
+      "trials": 245,
+      "semhaf": 0.8244897959183674,
+      "fbcnet": 0.8204081632653061
+    }
+  },
+  "comparisons": {
+    "archived_fbc": {
+      "baseline_percent": 76.81450717458803,
+      "challenger_percent": 82.71038228908067,
+      "difference_pp": 5.895875114492636,
+      "p_one_sided": 0.0078125,
+      "p_two_sided": 0.015625,
+      "improved": 7,
+      "tied": 1,
+      "lower": 1
+    },
+    "pooled_fbc": {
+      "baseline_percent": 78.60012554803404,
+      "challenger_percent": 82.71038228908067,
+      "difference_pp": 4.11025674104661,
+      "p_one_sided": 0.015625,
+      "p_two_sided": 0.03125,
+      "improved": 6,
+      "tied": 3,
+      "lower": 0
+    }
+  }
+}

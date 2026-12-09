@@ -1,0 +1,19 @@
+{
+  "metric": "participant-mean balanced accuracy",
+  "participants": 3,
+  "held_out_trials": 69,
+  "correct": {
+    "semhaf": 38,
+    "fbcnet": 33
+  },
+  "comparison": {
+    "baseline_percent": 48.87914230019493,
+    "challenger_percent": 57.63512316143896,
+    "difference_pp": 8.755980861244023,
+    "p_one_sided": 0.125,
+    "p_two_sided": 0.25,
+    "improved": 3,
+    "tied": 0,
+    "lower": 0
+  }
+}

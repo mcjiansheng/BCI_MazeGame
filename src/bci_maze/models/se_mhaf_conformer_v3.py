@@ -101,13 +101,17 @@ class PerScaleEnhancement(nn.Module):
 class PaperMHAF(nn.Module):
     """Multi-head attention with cross-layer score reuse and head fusion."""
 
-    def __init__(self, embed_dim: int, num_heads: int, dropout: float, alpha: float = 0.1):
+    def __init__(
+        self, embed_dim: int, num_heads: int, dropout: float, alpha: float = 0.1,
+        *, thesis_equations: bool = False,
+    ):
         super().__init__()
         if embed_dim % num_heads:
             raise ValueError("embed_dim must be divisible by num_heads")
         self.num_heads = num_heads
         self.head_dim = embed_dim // num_heads
         self.alpha = alpha
+        self.thesis_equations = thesis_equations
         self.query = nn.Linear(embed_dim, embed_dim)
         self.key = nn.Linear(embed_dim, embed_dim)
         self.value = nn.Linear(embed_dim, embed_dim)
@@ -125,23 +129,36 @@ class PaperMHAF(nn.Module):
         query = self._heads(x, self.query)
         key = self._heads(x, self.key)
         value = self._heads(x, self.value)
-        scores = query @ key.transpose(-2, -1) / math.sqrt(self.head_dim)
+        width = x.shape[-1] if self.thesis_equations else self.head_dim
+        scaled = query @ key.transpose(-2, -1) / math.sqrt(width)
+        scores = scaled
         if previous_scores is not None:
-            scores = scores + self.alpha * previous_scores.detach()
-        attention = self.dropout(scores.softmax(dim=-1))
+            inherited = previous_scores if self.thesis_equations else previous_scores.detach()
+            scores = scores + self.alpha * inherited
+        attention = scores.softmax(dim=-1)
+        if not self.thesis_equations:
+            attention = self.dropout(attention)
         heads = attention @ value
 
         # Equation (3-10): normalize each column over its source-head axis.
         mixing = self.head_weights.softmax(dim=0)
-        heads = torch.einsum("oi,bind->bond", mixing, heads)
+        if self.thesis_equations:
+            heads = torch.einsum("io,bind->bond", mixing, heads)
+            scores = scaled
+        else:
+            heads = torch.einsum("oi,bind->bond", mixing, heads)
         batch, _, tokens, _ = heads.shape
         return heads.transpose(1, 2).reshape(batch, tokens, -1), scores
 
 
 class PaperMHAFBlock(nn.Module):
-    def __init__(self, embed_dim: int, num_heads: int, dropout: float, expansion: int = 4):
+    def __init__(
+        self, embed_dim: int, num_heads: int, dropout: float, expansion: int = 4,
+        *, thesis_equations: bool = False,
+    ):
         super().__init__()
-        self.attention = PaperMHAF(embed_dim, num_heads, dropout)
+        self.thesis_equations = thesis_equations
+        self.attention = PaperMHAF(embed_dim, num_heads, dropout, thesis_equations=thesis_equations)
         self.attention_dropout = nn.Dropout(dropout)
         self.attention_norm = nn.LayerNorm(embed_dim)
         self.feed_forward = nn.Sequential(
@@ -157,6 +174,10 @@ class PaperMHAFBlock(nn.Module):
         self, x: torch.Tensor, previous_scores: torch.Tensor | None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         attended, scores = self.attention(x, previous_scores)
+        if self.thesis_equations:
+            x = x + self.attention_dropout(self.attention_norm(attended))
+            x = x + self.feed_forward_dropout(self.feed_forward_norm(self.feed_forward(x)))
+            return x, scores
         x = self.attention_norm(x + self.attention_dropout(attended))
         x = self.feed_forward_norm(x + self.feed_forward_dropout(self.feed_forward(x)))
         return x, scores
@@ -182,6 +203,8 @@ class SEMHAFConformerV3(nn.Module):
         se_reduction: int = 4,
         feed_forward_expansion: int = 4,
         dropout: float = 0.5,
+        *,
+        thesis_equations: bool = False,
     ):
         super().__init__()
         scales = len(kernels)
@@ -196,7 +219,7 @@ class SEMHAFConformerV3(nn.Module):
                 embed_dim,
                 embed_dim,
                 temporal_kernel=16,
-                groups=embed_dim,
+                groups=1 if thesis_equations else embed_dim,
                 bias=True,
             ),
             nn.BatchNorm2d(embed_dim),
@@ -211,7 +234,8 @@ class SEMHAFConformerV3(nn.Module):
         self.encoder = nn.ModuleList(
             [
                 PaperMHAFBlock(
-                    embed_dim, num_heads, dropout, feed_forward_expansion
+                    embed_dim, num_heads, dropout, feed_forward_expansion,
+                    thesis_equations=thesis_equations,
                 )
                 for _ in range(depth)
             ]
